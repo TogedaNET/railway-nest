@@ -22,8 +22,12 @@ export class SesService {
 
   constructor() {
     const region = process.env.AWS_REGION || 'eu-central-1';
-    this.defaultFromEmail =
-      process.env.SES_FROM_EMAIL || 'info@togeda.net';
+    const fromEmail = process.env.SES_FROM_EMAIL || 'info@togeda.net';
+    const fromName = process.env.SES_FROM_NAME || 'Togeda';
+    // Display name makes inboxes show "Togeda" instead of the local part ("info")
+    this.defaultFromEmail = fromEmail.includes('<')
+      ? fromEmail
+      : `"${fromName.replace(/["\\]/g, '')}" <${fromEmail}>`;
 
     this.sesClient = new SESClient({
       region,
@@ -77,7 +81,7 @@ export class SesService {
 
       // Add ReplyToAddresses only if explicitly provided, otherwise replies go to Source address
       if (options.replyTo) {
-        params.ReplyToAddresses = [options.from || this.defaultFromEmail];
+        params.ReplyToAddresses = [options.replyTo];
       }
 
       const command = new SendEmailCommand(params);
