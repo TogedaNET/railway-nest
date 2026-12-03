@@ -42,6 +42,13 @@ interface MixpanelEngageResponse {
 
 const ONE_DAY_IN_SECONDS = 60 * 60 * 24;
 
+// Mixpanel cohort fetch limits (see fetchAllMixpanelCohortUsers).
+export const MIXPANEL_CACHE_TTL_MS = 15 * 60 * 1000;
+export const MIXPANEL_FAILURE_COOLDOWN_MS = 15 * 60 * 1000;
+export const MIXPANEL_MAX_PAGES = 1000;
+export const MIXPANEL_MAX_RATE_LIMIT_RETRIES = 2;
+export const MIXPANEL_RATE_LIMIT_WAIT_MS = 60 * 1000;
+
 @Injectable()
 export class FeedJobsService {
   private readonly logger = new Logger(FeedJobsService.name, {
@@ -52,6 +59,9 @@ export class FeedJobsService {
   private isRunning2 = false;
   private isRunning3 = false;
   private redisSubscriber: RedisClientType<any, any>;
+  private mixpanelCache: { userIds: string[]; fetchedAt: number } | null = null;
+  private mixpanelInFlight: Promise<string[]> | null = null;
+  private mixpanelLastFailureAt = 0;
 
   // Event handlers
   private postCreatedHandler: PostCreatedEventHandler;
@@ -270,7 +280,43 @@ export class FeedJobsService {
     }
   }
 
+  /**
+   * Active-user cohort from Mixpanel. Every post/club event and the nightly crons call this,
+   * so the result is cached, concurrent callers share one request, and after a failure
+   * Mixpanel is left alone for a cooldown. Any error ends the fetch: this used to retry
+   * immediately and forever, which flooded the logs when Mixpanel answered 403/429.
+   */
   async fetchAllMixpanelCohortUsers(): Promise<string[]> {
+    const now = Date.now();
+    if (
+      this.mixpanelCache &&
+      now - this.mixpanelCache.fetchedAt < MIXPANEL_CACHE_TTL_MS
+    ) {
+      return [...this.mixpanelCache.userIds];
+    }
+    if (now - this.mixpanelLastFailureAt < MIXPANEL_FAILURE_COOLDOWN_MS) {
+      throw new Error(
+        'Mixpanel cohort fetch skipped: the last attempt failed less than 15 minutes ago',
+      );
+    }
+    if (!this.mixpanelInFlight) {
+      this.mixpanelInFlight = this.fetchMixpanelCohortUsersUncached()
+        .then((userIds) => {
+          this.mixpanelCache = { userIds, fetchedAt: Date.now() };
+          return userIds;
+        })
+        .catch((error) => {
+          this.mixpanelLastFailureAt = Date.now();
+          throw error;
+        })
+        .finally(() => {
+          this.mixpanelInFlight = null;
+        });
+    }
+    return [...(await this.mixpanelInFlight)];
+  }
+
+  private async fetchMixpanelCohortUsersUncached(): Promise<string[]> {
     const apiKey = process.env.MIXPANEL_API_KEY;
     if (!apiKey) {
       throw new Error('MIXPANEL_API_KEY environment variable is not set');
@@ -284,61 +330,74 @@ export class FeedJobsService {
     };
     const data = 'filter_by_cohort={"id": 5666308}';
 
-    let allUserIds: string[] = [];
+    const allUserIds: string[] = [];
     let page = 0;
     let session_id: string | undefined = undefined;
-    let keepGoing = true;
 
-    while (keepGoing) {
+    for (let pagesFetched = 0; pagesFetched < MIXPANEL_MAX_PAGES; pagesFetched++) {
+      let postData = data;
+      if (session_id !== undefined) {
+        postData += `&session_id=${session_id}&page=${page}`;
+      }
+
+      const body = await this.postMixpanelEngage(url, postData, headers);
+      if (!body.results || body.results.length === 0) {
+        return allUserIds;
+      }
+      allUserIds.push(...this.extractUserIdsFromMixpanelResponse(body));
+      session_id = body.session_id;
+      page = body.page + 1;
+    }
+    throw new Error(
+      `Mixpanel cohort fetch stopped after ${MIXPANEL_MAX_PAGES} pages without reaching the end`,
+    );
+  }
+
+  /** One engage request. Retries a 429 a couple of times after waiting; any other error is thrown. */
+  private async postMixpanelEngage(
+    url: string,
+    postData: string,
+    headers: Record<string, string>,
+  ): Promise<MixpanelEngageResponse> {
+    for (let attempt = 0; ; attempt++) {
       try {
-        let postData = data;
-        if (session_id !== undefined) {
-          postData += `&session_id=${session_id}&page=${page}`;
-        }
-
-        const response$ = this.httpService.post<MixpanelEngageResponse>(
-          url,
-          postData,
-          {
+        const response = await firstValueFrom(
+          this.httpService.post<MixpanelEngageResponse>(url, postData, {
             headers,
-            timeout: 30000, // 30 second timeout
-          },
+            timeout: 30000,
+          }),
         );
-
-        const response = await firstValueFrom(response$);
-
-        // Check if response is successful
         if (response.status !== 200) {
           throw new Error(
             `Mixpanel API returned status ${response.status}: ${response.statusText}`,
           );
         }
-
         const body = response.data;
-
-        // Validate response structure
         if (!body || typeof body !== 'object') {
           throw new Error(
             'Invalid response from Mixpanel API: response is not an object',
           );
         }
-
-        // Extract user IDs from this page
-        const pageUserIds = this.extractUserIdsFromMixpanelResponse(body);
-        allUserIds.push(...pageUserIds);
-
-        // Pagination logic
-        if (!body.results || body.results.length === 0) {
-          keepGoing = false;
-        } else {
-          session_id = body.session_id;
-          page = body.page + 1;
-        }
+        return body;
       } catch (error) {
-        this.logger.error(`Error fetching Mixpanel users:`, error.message);
+        const status: number | undefined = error?.response?.status;
+        if (status === 429 && attempt < MIXPANEL_MAX_RATE_LIMIT_RETRIES) {
+          const retryAfterSeconds = Number(error.response.headers?.['retry-after']);
+          const waitMs =
+            Number.isFinite(retryAfterSeconds) && retryAfterSeconds > 0
+              ? retryAfterSeconds * 1000
+              : MIXPANEL_RATE_LIMIT_WAIT_MS * (attempt + 1);
+          this.logger.warn(
+            `Mixpanel rate-limited the cohort fetch (429); retrying in ${Math.round(waitMs / 1000)}s`,
+          );
+          await new Promise((resolve) => setTimeout(resolve, waitMs));
+          continue;
+        }
+        throw new Error(
+          `Error fetching Mixpanel users${status ? ` (status ${status})` : ''}: ${error?.message}`,
+        );
       }
     }
-    return allUserIds;
   }
 
   // Helper to extract user IDs from Mixpanel response
@@ -419,7 +478,7 @@ export class FeedJobsService {
 
       // Fetch user locations
       const { rows: users } = await this.pgPool.query(
-        'SELECT id, COALESCE(ST_Y(user_last_known_location::geometry), latitude) as latitude, COALESCE(ST_Y(user_last_known_location::geometry), longitude) as longitude FROM user_info WHERE id = ANY($1)',
+        'SELECT id, COALESCE(ST_Y(user_last_known_location::geometry), latitude) as latitude, COALESCE(ST_X(user_last_known_location::geometry), longitude) as longitude FROM user_info WHERE id = ANY($1)',
         [userIds],
       );
 
