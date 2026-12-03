@@ -4,7 +4,13 @@ describe('FeedJobsService', () => {
   let service: FeedJobsService;
 
   beforeEach(() => {
-    service = new FeedJobsService(null, null, null);
+    // The constructor opens a pub/sub subscriber, so it needs a Redis client it can duplicate.
+    const subscriber = {
+      on: jest.fn(),
+      connect: jest.fn().mockResolvedValue(undefined),
+      subscribe: jest.fn().mockResolvedValue(undefined),
+    };
+    service = new FeedJobsService(null, { duplicate: () => subscriber } as any, null);
   });
 
   describe('jaccard', () => {
