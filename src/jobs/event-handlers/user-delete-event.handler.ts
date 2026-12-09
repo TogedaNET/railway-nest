@@ -3,6 +3,9 @@ import { RedisClientType } from 'redis';
 import { BaseRedisEventHandler } from './base-event-handler';
 import { SesService } from '../../ses/ses.service';
 
+/** The email a cleaned-up user is anonymized to (step 5); also how a finished cleanup is recognized. */
+export const DELETED_EMAIL = 'deletedEmail';
+
 /**
  * Handles user.delete Redis pub/sub events
  * Cleans up user data across the system when a user account is deleted
@@ -36,9 +39,10 @@ export class UserDeleteEventHandler extends BaseRedisEventHandler {
         try {
             await client.query('BEGIN');
 
-            // 0. Get user email before anonymization
+            // 0. Get user email before anonymization. FOR UPDATE serializes this with any other
+            // run for the same user (the live event and the sweep can overlap).
             const { rows: userEmailRows } = await client.query(
-                'SELECT email FROM user_info WHERE id = $1',
+                'SELECT email, is_deleted FROM user_info WHERE id = $1 FOR UPDATE',
                 [userId],
             );
 
@@ -50,6 +54,14 @@ export class UserDeleteEventHandler extends BaseRedisEventHandler {
                 this.logger.warn(
                     `user.delete event for user ${userId} skipped: no user_info row found (already deleted or never existed)`,
                 );
+                await client.query('ROLLBACK');
+                return;
+            }
+
+            // Already cleaned up: the anonymized email is what step 5 leaves behind. The API sets
+            // is_deleted before publishing, so is_deleted alone does not mean the cleanup ran.
+            if (userEmailRows[0].is_deleted && userEmailRows[0].email === DELETED_EMAIL) {
+                this.logger.warn(`user.delete event for user ${userId} skipped: already cleaned up`);
                 await client.query('ROLLBACK');
                 return;
             }
@@ -109,10 +121,26 @@ export class UserDeleteEventHandler extends BaseRedisEventHandler {
                         this.logger.log(`Deleted club post ${clubPost.id} from club ${club.club_id}`);
                     }
 
-                    // Delete club-related data
+                    // Delete club-related data. Subscriptions reference both members and tiers,
+                    // and members reference tiers (pending_tier_id), so: subscriptions, members, tiers.
+                    await this.deleteSubscriptions(
+                        client,
+                        `club_member_id IN (SELECT id FROM club_member WHERE club_id = $1)
+                         OR club_tier_id IN (SELECT id FROM club_tier WHERE club_id = $1)`,
+                        [club.club_id],
+                    );
                     await client.query('DELETE FROM club_member WHERE club_id = $1', [
                         club.club_id,
                     ]);
+                    await client.query(
+                        'DELETE FROM club_tier_benefit WHERE club_tier_id IN (SELECT id FROM club_tier WHERE club_id = $1)',
+                        [club.club_id],
+                    );
+                    await client.query(
+                        'DELETE FROM post_tier_restriction WHERE club_tier_id IN (SELECT id FROM club_tier WHERE club_id = $1)',
+                        [club.club_id],
+                    );
+                    await client.query('DELETE FROM club_tier WHERE club_id = $1', [club.club_id]);
                     await client.query('DELETE FROM club_interests WHERE club_id = $1', [
                         club.club_id,
                     ]);
@@ -148,6 +176,11 @@ export class UserDeleteEventHandler extends BaseRedisEventHandler {
                     this.logger.log(`Deleted club ${club.club_id} (user was only member)`);
                 } else if (memberCount > 1) {
                     // Multiple members - remove user and potentially promote new owner
+                    await this.deleteSubscriptions(
+                        client,
+                        'club_member_id IN (SELECT id FROM club_member WHERE user_id = $1 AND club_id = $2)',
+                        [userId, club.club_id],
+                    );
                     await client.query(
                         'DELETE FROM club_member WHERE user_id = $1 AND club_id = $2',
                         [userId, club.club_id],
@@ -375,8 +408,46 @@ export class UserDeleteEventHandler extends BaseRedisEventHandler {
             await this.deleteChatRoom(client, chatRoom.id);
         }
 
+        // Delete tier restrictions, entry passes and ticket types (the API cascades ticket types and
+        // promo codes when it deletes a post). Ticket purchases are payment records and are kept, so a
+        // post with purchases still fails here, as it does when the API deletes it.
+        await client.query('DELETE FROM post_tier_restriction WHERE post_id = $1', [postId]);
+        await client.query('DELETE FROM ticket WHERE post_id = $1', [postId]);
+        await client.query(
+            `DELETE FROM event_promo_code_ticket
+             WHERE promo_code_id IN (SELECT id FROM event_promo_code WHERE post_id = $1)
+                OR event_ticket_id IN (SELECT id FROM event_ticket WHERE post_id = $1)`,
+            [postId],
+        );
+        await client.query(
+            'DELETE FROM event_ticket_reservation WHERE event_ticket_id IN (SELECT id FROM event_ticket WHERE post_id = $1)',
+            [postId],
+        );
+        await client.query('DELETE FROM event_promo_code WHERE post_id = $1', [postId]);
+        await client.query('DELETE FROM event_ticket WHERE post_id = $1', [postId]);
+
         // Delete the post itself
         await client.query('DELETE FROM post WHERE id = $1', [postId]);
+    }
+
+    /**
+     * Delete club tier subscriptions matching `where`. The API cancels paid Stripe subscriptions
+     * before publishing user.delete; one that is still attached here would keep charging after its
+     * row is gone, so it is logged for a manual cancel.
+     */
+    private async deleteSubscriptions(client: PoolClient, where: string, params: unknown[]): Promise<void> {
+        const { rows } = await client.query(
+            `DELETE FROM club_member_subscription WHERE ${where}
+             RETURNING id, stripe_subscription_id, status`,
+            params,
+        );
+        for (const sub of rows) {
+            if (sub.stripe_subscription_id && sub.status !== 'CANCELED') {
+                this.logger.error(
+                    `Deleted club subscription ${sub.id} still linked to Stripe subscription ${sub.stripe_subscription_id} (status ${sub.status}); cancel it in Stripe`,
+                );
+            }
+        }
     }
 
     /**
