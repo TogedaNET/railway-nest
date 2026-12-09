@@ -19,6 +19,7 @@ import {
   UserBatchDeleteEventHandler,
   ClubCreatedEventHandler,
 } from './event-handlers';
+import { DELETED_EMAIL } from './event-handlers/user-delete-event.handler';
 
 // Type for Mixpanel Engage API response
 interface MixpanelEngageUser {
@@ -49,6 +50,9 @@ export const MIXPANEL_MAX_PAGES = 1000;
 export const MIXPANEL_MAX_RATE_LIMIT_RETRIES = 2;
 export const MIXPANEL_RATE_LIMIT_WAIT_MS = 60 * 1000;
 
+// Most users one pending-deletion sweep cleans up (see sweepPendingUserDeletions).
+export const PENDING_DELETION_SWEEP_LIMIT = 50;
+
 @Injectable()
 export class FeedJobsService {
   private readonly logger = new Logger(FeedJobsService.name, {
@@ -58,6 +62,7 @@ export class FeedJobsService {
   private isRunning = false;
   private isRunning2 = false;
   private isRunning3 = false;
+  private isSweepingDeletions = false;
   private redisSubscriber: RedisClientType<any, any>;
   private mixpanelCache: { userIds: string[]; fetchedAt: number } | null = null;
   private mixpanelInFlight: Promise<string[]> | null = null;
@@ -109,16 +114,24 @@ export class FeedJobsService {
     );
     await this.redisSubscriber.connect();
 
-    // Subscribe to events using dedicated handlers
-    await this.redisSubscriber.subscribe('post.created', (message) => this.postCreatedHandler.handle(message));
-    await this.redisSubscriber.subscribe('post.boosted', (message) => this.postBoostedHandler.handle(message));
-    await this.redisSubscriber.subscribe('paymentIntent.succeeded', (message) => this.paymentIntentSucceededHandler.handle(message));
-    await this.redisSubscriber.subscribe('user.finalizeSignUp', (message) => this.userFinalizeSignUpHandler.handle(message));
-    await this.redisSubscriber.subscribe('user.updateFeed', (message) => this.userUpdateFeedHandler.handle(message));
-    await this.redisSubscriber.subscribe('user.delete', (message) => this.userDeleteHandler.handle(message));
+    // Subscribe to events using dedicated handlers. A handler that throws must not take the
+    // process down: an unhandled rejection kills Node, and every event published while it
+    // restarts is lost (pub/sub does not queue).
+    const on = (channel: string, handler: { handle(message: string): Promise<void> }) =>
+      this.redisSubscriber.subscribe(channel, (message) =>
+        handler.handle(message).catch((err) =>
+          this.logger.error(`Unhandled error in ${channel} handler`, err),
+        ),
+      );
+    await on('post.created', this.postCreatedHandler);
+    await on('post.boosted', this.postBoostedHandler);
+    await on('paymentIntent.succeeded', this.paymentIntentSucceededHandler);
+    await on('user.finalizeSignUp', this.userFinalizeSignUpHandler);
+    await on('user.updateFeed', this.userUpdateFeedHandler);
+    await on('user.delete', this.userDeleteHandler);
     // TODO remove this subscbriber, not needed
-    await this.redisSubscriber.subscribe('user.batchDelete', (message) => this.userBatchDeleteHandler.handle(message));
-    await this.redisSubscriber.subscribe('club.created', (message) => this.clubCreatedHandler.handle(message));
+    await on('user.batchDelete', this.userBatchDeleteHandler);
+    await on('club.created', this.clubCreatedHandler);
 
     this.logger.log('Subscribed to Redis channel: post.created');
     this.logger.log('Subscribed to Redis channel: post.boosted');
@@ -128,6 +141,42 @@ export class FeedJobsService {
     this.logger.log('Subscribed to Redis channel: user.delete');
     this.logger.log('Subscribed to Redis channel: user.batchDelete');
     this.logger.log('Subscribed to Redis channel: club.created');
+  }
+
+  /**
+   * Safety net for lost user.delete events. The API marks a user is_deleted before it deletes the
+   * Cognito login and publishes user.delete; the cleanup then anonymizes the email. A user that
+   * is deleted but still has a real email therefore never got cleaned up (event lost while this
+   * service was down, or the cleanup failed), so run it again.
+   */
+  @Cron(CronExpression.EVERY_10_MINUTES)
+  async sweepPendingUserDeletions() {
+    if (this.isSweepingDeletions) return;
+    this.isSweepingDeletions = true;
+    try {
+      const { rows } = await this.pgPool.query(
+        `SELECT id FROM user_info
+         WHERE is_deleted AND email IS DISTINCT FROM $1
+         LIMIT ${PENDING_DELETION_SWEEP_LIMIT}`,
+        [DELETED_EMAIL],
+      );
+      if (rows.length) {
+        this.logger.warn(`Found ${rows.length} deleted users not cleaned up yet; cleaning up`);
+      }
+      for (const { id } of rows) {
+        try {
+          await this.userDeleteHandler.handle(
+            JSON.stringify(JSON.stringify({ userId: id, timestamp: Date.now(), source: 'sweep' })),
+          );
+        } catch (err) {
+          this.logger.error(`Pending deletion cleanup failed for user ${id}`, err);
+        }
+      }
+    } catch (err) {
+      this.logger.error('sweepPendingUserDeletions failed', err);
+    } finally {
+      this.isSweepingDeletions = false;
+    }
   }
 
   @Cron(CronExpression.EVERY_6_HOURS)
