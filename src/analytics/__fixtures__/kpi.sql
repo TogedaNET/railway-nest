@@ -49,7 +49,9 @@ INSERT INTO fx VALUES
  -- 120 days ago: its guests have lapsed since
  ('O_lapsed',    'u0', 'HAS_ENDED',   now() - interval '121 days',        now() - interval '120 days', 0, null, null),
  -- hosted by u40, who deletes their account in the test
- ('P_deleted',   'u40', 'HAS_ENDED',  now() - interval '3 hours',         now() - interval '2 hours', 0, null, null);
+ ('P_deleted',   'u40', 'HAS_ENDED',  now() - interval '3 hours',         now() - interval '2 hours', 0, null, null),
+ -- hosted by u39, deleted while the api migration is missing
+ ('Q_premigration', 'u39', 'HAS_ENDED', now() - interval '5 hours', now() - interval '4 hours', 0, null, null);
 INSERT INTO post (id, user_id, title, payment, accessibility, ask_to_join, name, latitude, longitude,
                   needs_locational_confirmation, sent_starting_soon_notification, status, from_date, to_date,
                   created_at, currency_id, club_id)
@@ -71,6 +73,7 @@ INSERT INTO px VALUES
  ('K_recent','u0',0,'ARRIVED'), ('K_recent','u8',2,'ARRIVED'), ('K_recent','u9',2,'NONE'),
  ('O_lapsed','u0',0,'ARRIVED'), ('O_lapsed','u30',2,'ARRIVED'), ('O_lapsed','u31',2,'ARRIVED'),
  ('P_deleted','u40',0,'ARRIVED'), ('P_deleted','u32',2,'ARRIVED'), ('P_deleted','u33',2,'NONE'),
+ ('Q_premigration','u39',0,'ARRIVED'), ('Q_premigration','u34',2,'ARRIVED'), ('Q_premigration','u35',2,'NONE'),
  ('F_big','u0',0,'ARRIVED'), ('F_big','u11',2,'ARRIVED');
 INSERT INTO px SELECT 'F_big', 'u' || g, 2, 'NONE' FROM generate_series(12, 22) g;
 INSERT INTO post_participant (id, post_id, user_id, type, location_status)

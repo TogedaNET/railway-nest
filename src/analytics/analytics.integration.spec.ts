@@ -103,6 +103,7 @@ describeWithDb('analytics jobs against a database', () => {
       'K_recent',
       'O_lapsed',
       'P_deleted',
+      'Q_premigration',
     ]);
     expect(
       events('Real Event')
@@ -117,6 +118,7 @@ describeWithDb('analytics jobs against a database', () => {
       'K_recent',
       'O_lapsed',
       'P_deleted',
+      'Q_premigration',
     ]);
 
     const realA = one('Real Event', (p) => p.postId === 'A_arrival');
@@ -416,5 +418,45 @@ describeWithDb('analytics jobs against a database', () => {
     expect(one('Event Summary', (p) => p.postId === 'P_deleted')).toMatchObject(
       { finalizedOnDelete: true },
     );
+  });
+  it('an account deleted before the api migration is live is still cleaned up, without the analytics steps', async () => {
+    // As if the api release with the KPI tracking migration were not deployed yet.
+    await pool.query(
+      'ALTER FUNCTION finalize_analytics_event(varchar, interval) RENAME TO finalize_analytics_event_hidden',
+    );
+    try {
+      const handler = new UserDeleteEventHandler(
+        pool,
+        {} as any,
+        { sendHtmlEmail: jest.fn() } as any,
+      );
+      await handler.handle(
+        JSON.stringify(
+          JSON.stringify({ userId: 'u39', timestamp: Date.now() }),
+        ),
+      );
+    } finally {
+      await pool.query(
+        'ALTER FUNCTION finalize_analytics_event_hidden(varchar, interval) RENAME TO finalize_analytics_event',
+      );
+    }
+
+    const {
+      rows: [user],
+    } = await pool.query(
+      `SELECT is_deleted, email FROM user_info WHERE id = 'u39'`,
+    );
+    expect(user).toEqual({ is_deleted: true, email: 'deletedEmail' });
+    const { rows: posts } = await pool.query(
+      `SELECT id FROM post WHERE id = 'Q_premigration'`,
+    );
+    expect(posts).toHaveLength(0);
+    // The analytics steps were skipped: nothing judged on delete, nothing anonymized.
+    const {
+      rows: [event],
+    } = await pool.query(
+      `SELECT host_id, finalized_on_delete FROM analytics_event WHERE post_id = 'Q_premigration'`,
+    );
+    expect(event).toEqual({ host_id: 'u39', finalized_on_delete: false });
   });
 });
