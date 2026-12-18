@@ -10,8 +10,7 @@ describe('MixpanelPublisher', () => {
     ...readAnalyticsConfig({}),
     projectId: 'test-project',
     projectToken: 'test-token',
-    serviceAccountUsername: 'sa',
-    serviceAccountSecret: 'secret',
+    importAuthorization: 'Basic c2E6c2VjcmV0',
   };
   const event = (key: string): AnalyticsEvent => ({
     key,
@@ -54,6 +53,7 @@ describe('MixpanelPublisher', () => {
     const [url, body, options] = http.post.mock.calls[0];
     expect(url).toBe('https://api-eu.mixpanel.com/import');
     expect(options.params).toEqual({ strict: 1, project_id: 'test-project' });
+    expect(options.headers.Authorization).toBe('Basic c2E6c2VjcmV0');
     expect(body[0]).toEqual({
       event: 'Event Ended',
       properties: {
@@ -95,6 +95,21 @@ describe('MixpanelPublisher', () => {
       publisher.publishOnce([event('ended:p1'), event('ended:p2')]),
     ).resolves.toBe(1);
     expect(recordedKeys()).toEqual(['ended:p1']);
+  });
+
+  it('authorizes /import with the service account, or else the existing MIXPANEL_API_KEY', () => {
+    expect(
+      readAnalyticsConfig({
+        MIXPANEL_SERVICE_ACCOUNT_USERNAME: 'sa',
+        MIXPANEL_SERVICE_ACCOUNT_SECRET: 'secret',
+        MIXPANEL_API_KEY: 'other',
+      }).importAuthorization,
+    ).toBe(`Basic ${Buffer.from('sa:secret').toString('base64')}`);
+    expect(
+      readAnalyticsConfig({ MIXPANEL_API_KEY: 'c2E6c2VjcmV0' })
+        .importAuthorization,
+    ).toBe('Basic c2E6c2VjcmV0');
+    expect(readAnalyticsConfig({}).importAuthorization).toBeUndefined();
   });
 
   it('refuses to write to the production project outside PROD', async () => {

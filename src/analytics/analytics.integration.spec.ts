@@ -67,8 +67,7 @@ describeWithDb('analytics jobs against a database', () => {
       enabled: true,
       projectId: 'test-project',
       projectToken: 'test-token',
-      serviceAccountUsername: 'sa',
-      serviceAccountSecret: 'secret',
+      importAuthorization: 'Basic c2E6c2VjcmV0',
     };
     const publisher = new MixpanelPublisher(http, pool, config);
     const runner = new AnalyticsRunner(pool);
