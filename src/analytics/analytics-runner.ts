@@ -1,7 +1,5 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
-import { HttpService } from '@nestjs/axios';
 import { Pool } from 'pg';
-import { firstValueFrom } from 'rxjs';
 import { PG_POOL } from '../database/database.module';
 
 /** Advisory lock keys, one per job, so two instances never run the same job at once. */
@@ -9,24 +7,20 @@ export const SYNC_LOCK_KEY = 731_001;
 export const DAILY_LOCK_KEY = 731_002;
 
 /**
- * Runs one analytics job: holds its Postgres advisory lock for the whole run, catches every error
- * (an unhandled rejection would restart the service), and reports to a Better Stack heartbeat so a
- * failed or missing run raises an alert.
+ * Runs one analytics job: holds its Postgres advisory lock for the whole run, and catches every
+ * error (an unhandled rejection would restart the service). A failed run is logged as an error; the
+ * next run retries what it missed.
  */
 @Injectable()
 export class AnalyticsRunner {
   private readonly logger = new Logger('Analytics', { timestamp: true });
 
-  constructor(
-    @Inject(PG_POOL) private readonly pool: Pool,
-    private readonly http: HttpService,
-  ) {}
+  constructor(@Inject(PG_POOL) private readonly pool: Pool) {}
 
   /** @return false when another run holds the lock or the job failed */
   async run(
     name: string,
     lockKey: number,
-    heartbeatUrl: string | undefined,
     job: () => Promise<string>,
   ): Promise<boolean> {
     const client = await this.pool.connect();
@@ -46,11 +40,9 @@ export class AnalyticsRunner {
       this.logger.log(
         `${name} done in ${Math.round((Date.now() - started) / 1000)}s: ${summary}`,
       );
-      await this.heartbeat(heartbeatUrl, false);
       return true;
     } catch (err) {
       this.logger.error(`${name} failed: ${err?.message}`, err?.stack);
-      await this.heartbeat(heartbeatUrl, true);
       return false;
     } finally {
       if (locked) {
@@ -59,20 +51,6 @@ export class AnalyticsRunner {
           .catch(() => undefined);
       }
       client.release();
-    }
-  }
-
-  private async heartbeat(
-    url: string | undefined,
-    failed: boolean,
-  ): Promise<void> {
-    if (!url) return;
-    try {
-      await firstValueFrom(
-        this.http.get(failed ? `${url}/fail` : url, { timeout: 10_000 }),
-      );
-    } catch (err) {
-      this.logger.warn(`Could not reach the heartbeat ${url}: ${err?.message}`);
     }
   }
 }

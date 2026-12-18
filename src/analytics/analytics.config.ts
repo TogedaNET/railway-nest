@@ -22,9 +22,6 @@ export interface AnalyticsConfig {
   summaryWaitHours: number;
   /** Proof (a check-in, a rating, a like) arriving later than this after the end is ignored. */
   proofWindowDays: number;
-  /** Better Stack heartbeat URLs: pinged after each successful run, and with /fail after a failed one. */
-  syncHeartbeatUrl: string | undefined;
-  dailyHeartbeatUrl: string | undefined;
 }
 
 export function readAnalyticsConfig(
@@ -42,8 +39,6 @@ export function readAnalyticsConfig(
     attendWaitHours: +(env.ANALYTICS_ATTEND_WAIT_HOURS ?? 24),
     summaryWaitHours: +(env.ANALYTICS_SUMMARY_WAIT_HOURS ?? 72),
     proofWindowDays: +(env.ANALYTICS_PROOF_WINDOW_DAYS ?? 30),
-    syncHeartbeatUrl: env.ANALYTICS_SYNC_HEARTBEAT_URL,
-    dailyHeartbeatUrl: env.ANALYTICS_DAILY_HEARTBEAT_URL,
   };
 }
 

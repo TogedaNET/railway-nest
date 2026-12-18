@@ -49,12 +49,7 @@ export class AnalyticsSyncService {
   @Cron('*/15 * * * *', { name: 'analytics-sync', timeZone: 'Europe/Sofia' })
   async scheduledRun(): Promise<void> {
     if (!this.config.enabled) return;
-    await this.runner.run(
-      'Analytics sync',
-      SYNC_LOCK_KEY,
-      this.config.syncHeartbeatUrl,
-      () => this.sync(),
-    );
+    await this.runner.run('Analytics sync', SYNC_LOCK_KEY, () => this.sync());
   }
 
   /** One full pass. The history import calls it with backfill. */

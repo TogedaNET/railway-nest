@@ -71,7 +71,7 @@ describeWithDb('analytics jobs against a database', () => {
       serviceAccountSecret: 'secret',
     };
     const publisher = new MixpanelPublisher(http, pool, config);
-    const runner = new AnalyticsRunner(pool, http);
+    const runner = new AnalyticsRunner(pool);
     sync = new AnalyticsSyncService(pool, config, publisher, runner);
     daily = new AnalyticsDailyService(pool, config, publisher, runner);
   });
