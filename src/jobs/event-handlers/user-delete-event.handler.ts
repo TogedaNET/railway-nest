@@ -1,3 +1,4 @@
+import { randomUUID } from 'crypto';
 import { Pool, PoolClient } from 'pg';
 import { RedisClientType } from 'redis';
 import { BaseRedisEventHandler } from './base-event-handler';
@@ -252,6 +253,12 @@ export class UserDeleteEventHandler extends BaseRedisEventHandler {
             );
             this.logger.log(`Anonymized user data for user ${userId}`);
 
+            // 5b. KPI tracking keeps what the user attended, hosted and paid for, under one random ID
+            // so counts stay right and the person can no longer be identified. The readable keys of
+            // events already sent to Mixpanel name them too. Their Mixpanel profile is deleted by the
+            // analytics daily job, which finds them by is_deleted.
+            await this.anonymizeAnalytics(client, userId);
+
             // 6. Clear relationships
             await client.query(
                 'DELETE FROM friend_request WHERE from_user_id = $1 OR to_user_id = $1',
@@ -343,6 +350,16 @@ export class UserDeleteEventHandler extends BaseRedisEventHandler {
      * Follows the same logic as the Java PostService.delete() method
      */
     private async deletePost(client: PoolClient, postId: string): Promise<void> {
+        // Before anything is deleted: KPI tracking judges who attended an ended event from these
+        // rows. The function never fails the transaction; false means it rolled its own work back.
+        const { rows: finalized } = await client.query(
+            'SELECT finalize_analytics_event($1) AS ok',
+            [postId],
+        );
+        if (!finalized[0]?.ok) {
+            this.logger.error(`Could not finalize analytics for post ${postId} before deleting it`);
+        }
+
         // Delete post participants
         await client.query('DELETE FROM post_participant WHERE post_id = $1', [postId]);
 
@@ -428,6 +445,23 @@ export class UserDeleteEventHandler extends BaseRedisEventHandler {
 
         // Delete the post itself
         await client.query('DELETE FROM post WHERE id = $1', [postId]);
+    }
+
+    /** Replaces the user's ID in the KPI tracking tables with one random ID. */
+    private async anonymizeAnalytics(client: PoolClient, userId: string): Promise<void> {
+        const anonymousId = randomUUID();
+        await client.query('UPDATE analytics_event SET host_id = $2 WHERE host_id = $1', [userId, anonymousId]);
+        await client.query('UPDATE analytics_attendance SET user_id = $2 WHERE user_id = $1', [userId, anonymousId]);
+        await client.query(
+            'UPDATE club_subscription_cancellation SET user_id = $2 WHERE user_id = $1',
+            [userId, anonymousId],
+        );
+        await client.query(
+            `UPDATE analytics_sent SET insert_key = replace(insert_key, $1, $2)
+             WHERE strpos(insert_key, $1) > 0`,
+            [userId, anonymousId],
+        );
+        this.logger.log(`Anonymized analytics for user ${userId}`);
     }
 
     /**
