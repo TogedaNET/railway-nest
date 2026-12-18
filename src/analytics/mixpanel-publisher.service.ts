@@ -76,11 +76,10 @@ export class MixpanelPublisher {
       const response = await firstValueFrom(
         this.http.post(`${this.config.apiHost}/import`, body, {
           params: { strict: 1, project_id: this.config.projectId },
-          auth: {
-            username: this.config.serviceAccountUsername,
-            password: this.config.serviceAccountSecret,
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: this.config.importAuthorization,
           },
-          headers: { 'Content-Type': 'application/json' },
           // 400 is a partial success: the valid events were imported, the rest are listed.
           validateStatus: (status) => status === 200 || status === 400,
         }),
@@ -179,12 +178,9 @@ export class MixpanelPublisher {
         'Mixpanel analytics project is not configured (MIXPANEL_ANALYTICS_PROJECT_ID, _TOKEN)',
       );
     }
-    if (
-      needsServiceAccount &&
-      (!c.serviceAccountUsername || !c.serviceAccountSecret)
-    ) {
+    if (needsServiceAccount && !c.importAuthorization) {
       throw new Error(
-        'Mixpanel service account is not configured (MIXPANEL_SERVICE_ACCOUNT_USERNAME, _SECRET)',
+        'Mixpanel service account is not configured (MIXPANEL_API_KEY, or MIXPANEL_SERVICE_ACCOUNT_USERNAME and _SECRET)',
       );
     }
     if (!c.isProduction && c.projectId === c.productionProjectId) {

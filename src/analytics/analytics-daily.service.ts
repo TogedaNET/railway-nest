@@ -37,11 +37,8 @@ export class AnalyticsDailyService {
   @Cron('0 4 * * *', { name: 'analytics-daily', timeZone: 'Europe/Sofia' })
   async scheduledRun(): Promise<void> {
     if (!this.config.enabled) return;
-    await this.runner.run(
-      'Analytics daily',
-      DAILY_LOCK_KEY,
-      this.config.dailyHeartbeatUrl,
-      () => this.daily(),
+    await this.runner.run('Analytics daily', DAILY_LOCK_KEY, () =>
+      this.daily(),
     );
   }
 
