@@ -48,10 +48,21 @@ The application works with a PostgreSQL database containing social platform enti
 - `updateTrendingPosts()` - Daily at 2AM, clusters posts by geohash and scores them
 - `prePopulateAllActiveUsersFeeds()` - Every 6 hours, generates personalized feeds for all active users
 
+### KPI tracking (`src/analytics/`)
+Sends the KPI events to Mixpanel from the database. The rules (real event, attended) are Postgres
+functions in the api repo's changelog (`2026/12/12-18-kpi-analytics.xml`); these jobs pick which
+events to judge and send the results.
+- `AnalyticsSyncService` - every 15 minutes (Sofia time): judges ended events, sends Event Ended, Real Event, Real Event Attended, Event Summary, payments, refunds, club cancellations
+- `AnalyticsDailyService` - 04:00 Sofia time: lapses (at risk, churned, host churned), lifecycle profiles, Daily Snapshot, home cities (Mondays), deletes Mixpanel profiles of deleted accounts
+- `MixpanelPublisher` - the only path to Mixpanel (`/import` and `/engage`); records every accepted event in `analytics_sent`, so runs never send twice
+- History import: `npm run build && npm run analytics:backfill` (test project first)
+- Integration test against a migrated PostGIS database: `ANALYTICS_IT_DATABASE_URL=postgres://... npx jest analytics.integration`
+
 ### Environment Variables Required
-- PostgreSQL connection: `POSTGRESHOST`, `POSTGRESPORT`, `POSTGRESUSER`, `POSTGRESPASSWORD`, `POSTGRESDB`
+- PostgreSQL connection: `POSTGRESHOST`, `POSTGRESPORT`, `POSTGRESUSER`, `POSTGRESPASSWORD`, `POSTGRESDB`; optional `PG_POOL_MAX` (default 10), `PG_POOL_IDLE_TIMEOUT_MS` (default 30000)
 - Redis: `REDISURL`
-- Mixpanel: `MIXPANEL_API_KEY`
+- Mixpanel: `MIXPANEL_API_KEY`, optional `MIXPANEL_PROJECT_ID` (the production project, default 3497684)
+- KPI tracking: `ANALYTICS_ENABLED=true` to run the jobs; `MIXPANEL_ANALYTICS_PROJECT_ID`, `MIXPANEL_ANALYTICS_PROJECT_TOKEN`, `MIXPANEL_SERVICE_ACCOUNT_USERNAME`, `MIXPANEL_SERVICE_ACCOUNT_SECRET` (Owner or Admin). Outside `ENVIRONMENT_NAME=PROD` the production project is refused. Optional: `ANALYTICS_SYNC_HEARTBEAT_URL`, `ANALYTICS_DAILY_HEARTBEAT_URL` (Better Stack heartbeats), `ANALYTICS_ATTEND_WAIT_HOURS` (24), `ANALYTICS_SUMMARY_WAIT_HOURS` (72), `ANALYTICS_PROOF_WINDOW_DAYS` (30)
 - Axiom logging: `AXIOM_TOKEN`, `AXIOM_DATASET` (optional, defaults to 'railway-nest-logs')
 
 ### Geospatial Operations
