@@ -295,6 +295,10 @@ export class UserDeleteEventHandler extends BaseRedisEventHandler {
             await client.query('DELETE FROM club_join_requests WHERE join_requests = $1', [userId]);
             await client.query('DELETE FROM post_join_requests WHERE join_requests = $1', [userId]);
             await client.query('DELETE FROM wait_request WHERE user_id = $1', [userId]);
+            // Co-host invites sent to them; the ones to their own events went with the events.
+            if (await this.hasCoHostInvites(client)) {
+                await client.query('DELETE FROM co_host_invite WHERE user_id = $1', [userId]);
+            }
             await client.query('INSERT INTO user_profile_photos (user_id, profile_photos) VALUES ($1, $2)', [
                 userId,
                 'https://togeda-profile-photos.s3.eu-central-1.amazonaws.com/istockphoto-1495088043-612x612.jpg', // or some placeholder value
@@ -338,6 +342,12 @@ export class UserDeleteEventHandler extends BaseRedisEventHandler {
         }
     }
 
+    /** False until the API's co-host migration has run, so this service can be deployed before it. */
+    private async hasCoHostInvites(client: PoolClient): Promise<boolean> {
+        const { rows } = await client.query(`SELECT to_regclass('co_host_invite') IS NOT NULL AS exists`);
+        return rows[0].exists;
+    }
+
     /**
      * Delete a post and all its associated data
      * Follows the same logic as the Java PostService.delete() method
@@ -360,6 +370,19 @@ export class UserDeleteEventHandler extends BaseRedisEventHandler {
             `DELETE FROM notification WHERE alert_body::jsonb @> $1::jsonb`,
             [JSON.stringify({ postId })]
         );
+
+        // The co-host rows name the event under post.id. Only the people invited and the host have
+        // them, so this goes through the for_user_id index. The invites themselves cascade with the post.
+        if (await this.hasCoHostInvites(client)) {
+            await client.query(
+                `DELETE FROM notification
+                 WHERE for_user_id IN (SELECT user_id FROM co_host_invite WHERE post_id = $1
+                                       UNION SELECT user_id FROM post WHERE id = $1)
+                   AND alert_body ->> 'alertBodyTypeAsString' IN ('coHostInvite', 'coHostInviteAccepted')
+                   AND alert_body -> 'post' ->> 'id' = $1`,
+                [postId],
+            );
+        }
 
         // Archive reports before deleting
         const { rows: reports } = await client.query(
