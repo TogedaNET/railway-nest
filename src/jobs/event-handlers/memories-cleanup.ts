@@ -34,11 +34,12 @@ export async function deleteMemoriesOfUser(client: PoolClient, userId: string): 
     if (!(await hasMemories(client))) return;
 
     // The API's 5-minute job rewrites the "added photos" rows of these events without them, or deletes
-    // them. This is also the lock the API takes to change an event's photos, so in a fixed order.
+    // them. Only for events that ended with the switch on (in_flow): the others have no such rows and must
+    // not get any. This is also the lock the API takes to change an event's photos, so in a fixed order.
     await client.query(
         `UPDATE memory_event SET dirty = true
          WHERE post_id IN (SELECT post_id FROM memory_event
-                           WHERE post_id IN (SELECT post_id FROM memory WHERE added_by = $1)
+                           WHERE in_flow AND post_id IN (SELECT post_id FROM memory WHERE added_by = $1)
                            ORDER BY post_id FOR UPDATE)`,
         [userId],
     );
