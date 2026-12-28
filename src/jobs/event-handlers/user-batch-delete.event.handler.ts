@@ -228,6 +228,11 @@ export class UserBatchDeleteEventHandler extends BaseRedisEventHandler {
                 ]);
                 await client.query('DELETE FROM badge_task WHERE user_id = $1', [userId]);
                 await client.query('DELETE FROM user_badges WHERE user_id = $1', [userId]);
+                // Their one birthday change and one gender change.
+                await client.query('DELETE FROM user_birthday_edit WHERE user_id = $1', [userId]);
+                if (await this.hasGenderEdits(client)) {
+                    await client.query('DELETE FROM user_gender_edit WHERE user_id = $1', [userId]);
+                }
                 await client.query('DELETE FROM user_interests WHERE user_id = $1', [
                     userId,
                 ]);
@@ -255,6 +260,12 @@ export class UserBatchDeleteEventHandler extends BaseRedisEventHandler {
             client.release();
         }
 
+    }
+
+    /** False until the API's gender migration has run, so this service can be deployed before it. */
+    private async hasGenderEdits(client: PoolClient): Promise<boolean> {
+        const { rows } = await client.query(`SELECT to_regclass('user_gender_edit') IS NOT NULL AS exists`);
+        return rows[0].exists;
     }
 
     /**
