@@ -16,10 +16,10 @@ import {
   UserFinalizeSignUpEventHandler,
   UserUpdateFeedEventHandler,
   UserDeleteEventHandler,
-  UserBatchDeleteEventHandler,
   ClubCreatedEventHandler,
 } from './event-handlers';
 import { DELETED_EMAIL } from './event-handlers/user-delete-event.handler';
+import { PG_POOL } from '../database/database.module';
 
 // Type for Mixpanel Engage API response
 interface MixpanelEngageUser {
@@ -58,7 +58,6 @@ export class FeedJobsService {
   private readonly logger = new Logger(FeedJobsService.name, {
     timestamp: true,
   });
-  private readonly pgPool: Pool;
   private isRunning = false;
   private isRunning2 = false;
   private isRunning3 = false;
@@ -75,24 +74,16 @@ export class FeedJobsService {
   private userFinalizeSignUpHandler: UserFinalizeSignUpEventHandler;
   private userUpdateFeedHandler: UserUpdateFeedEventHandler;
   private userDeleteHandler: UserDeleteEventHandler;
-  private userBatchDeleteHandler: UserBatchDeleteEventHandler;
   private clubCreatedHandler: ClubCreatedEventHandler;
 
   constructor(
     private readonly httpService: HttpService,
     @Inject('REDIS_CLIENT')
     private readonly redisClient: RedisClientType<any, any>,
-    private readonly sesService: SesService
+    private readonly sesService: SesService,
+    @Inject(PG_POOL)
+    private readonly pgPool: Pool,
   ) {
-    this.pgPool = new Pool({
-      host: process.env.POSTGRESHOST,
-      port: +process.env.POSTGRESPORT,
-      user: process.env.POSTGRESUSER,
-      password: process.env.POSTGRESPASSWORD,
-      database: process.env.POSTGRESDB,
-      ssl: true,
-    });
-
     // Initialize event handlers
     this.postCreatedHandler = new PostCreatedEventHandler(this);
     this.postBoostedHandler = new PostBoostedEventHandler(this.pgPool, this.redisClient, this.sesService, this);
@@ -100,7 +91,6 @@ export class FeedJobsService {
     this.userFinalizeSignUpHandler = new UserFinalizeSignUpEventHandler(this.pgPool, this.sesService);
     this.userUpdateFeedHandler = new UserUpdateFeedEventHandler(this);
     this.userDeleteHandler = new UserDeleteEventHandler(this.pgPool, this.redisClient, this.sesService);
-    this.userBatchDeleteHandler = new UserBatchDeleteEventHandler(this.pgPool, this.redisClient);
     this.clubCreatedHandler = new ClubCreatedEventHandler(this);
 
     this.initRedisSubscriber();
@@ -129,8 +119,6 @@ export class FeedJobsService {
     await on('user.finalizeSignUp', this.userFinalizeSignUpHandler);
     await on('user.updateFeed', this.userUpdateFeedHandler);
     await on('user.delete', this.userDeleteHandler);
-    // TODO remove this subscbriber, not needed
-    await on('user.batchDelete', this.userBatchDeleteHandler);
     await on('club.created', this.clubCreatedHandler);
 
     this.logger.log('Subscribed to Redis channel: post.created');
@@ -139,7 +127,6 @@ export class FeedJobsService {
     this.logger.log('Subscribed to Redis channel: user.finalizeSignUp');
     this.logger.log('Subscribed to Redis channel: user.updateFeed');
     this.logger.log('Subscribed to Redis channel: user.delete');
-    this.logger.log('Subscribed to Redis channel: user.batchDelete');
     this.logger.log('Subscribed to Redis channel: club.created');
   }
 
@@ -371,7 +358,8 @@ export class FeedJobsService {
       throw new Error('MIXPANEL_API_KEY environment variable is not set');
     }
 
-    const url = 'https://eu.mixpanel.com/api/query/engage?project_id=3497684';
+    const projectId = process.env.MIXPANEL_PROJECT_ID ?? '3497684';
+    const url = `https://eu.mixpanel.com/api/query/engage?project_id=${projectId}`;
     const headers = {
       accept: 'application/json',
       authorization: `Basic ${apiKey}`,
