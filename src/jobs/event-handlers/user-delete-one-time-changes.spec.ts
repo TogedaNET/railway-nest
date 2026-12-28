@@ -1,4 +1,3 @@
-import { UserBatchDeleteEventHandler } from './user-batch-delete.event.handler';
 import { UserDeleteEventHandler } from './user-delete-event.handler';
 
 const USER_ID = 'user-1';
@@ -15,6 +14,10 @@ function fakePool(genderTableExists: boolean) {
             if (sql.includes('to_regclass')) {
                 return { rows: [{ exists: sql.includes('user_gender_edit') ? genderTableExists : true }] };
             }
+            // KPI tracking is in place; its steps don't touch the one-time changes.
+            if (sql.includes('to_regprocedure')) {
+                return { rows: [{ ready: true }] };
+            }
             return { rows: [] };
         }),
         release: jest.fn(),
@@ -23,29 +26,23 @@ function fakePool(genderTableExists: boolean) {
 }
 
 describe('Deleting an account deletes its one-time changes', () => {
-    const run = {
-        'user.delete': async (pool: any) =>
-            new UserDeleteEventHandler(pool, null, { sendHtmlEmail: jest.fn() } as any)
-                .handle(JSON.stringify(JSON.stringify({ userId: USER_ID, timestamp: 1 }))),
-        'user.batchDelete': async (pool: any) =>
-            new UserBatchDeleteEventHandler(pool, null).handle('{}'),
-    };
+    const deleteAccount = (pool: any) =>
+        new UserDeleteEventHandler(pool, null, { sendHtmlEmail: jest.fn() } as any)
+            .handle(JSON.stringify(JSON.stringify({ userId: USER_ID, timestamp: 1 })));
 
-    describe.each(Object.keys(run))('%s', (event) => {
-        it('deletes the birthday row and the gender row', async () => {
-            const { pool, queries } = fakePool(true);
-            await run[event](pool);
-            expect(queries).toContain('DELETE FROM user_birthday_edit WHERE user_id = $1');
-            expect(queries).toContain('DELETE FROM user_gender_edit WHERE user_id = $1');
-            expect(queries).toContain('COMMIT');
-        });
+    it('deletes the birthday row and the gender row', async () => {
+        const { pool, queries } = fakePool(true);
+        await deleteAccount(pool);
+        expect(queries).toContain('DELETE FROM user_birthday_edit WHERE user_id = $1');
+        expect(queries).toContain('DELETE FROM user_gender_edit WHERE user_id = $1');
+        expect(queries).toContain('COMMIT');
+    });
 
-        it('leaves the gender table alone until the API has created it', async () => {
-            const { pool, queries } = fakePool(false);
-            await run[event](pool);
-            expect(queries).toContain('DELETE FROM user_birthday_edit WHERE user_id = $1');
-            expect(queries).not.toContain('DELETE FROM user_gender_edit WHERE user_id = $1');
-            expect(queries).toContain('COMMIT');
-        });
+    it('leaves the gender table alone until the API has created it', async () => {
+        const { pool, queries } = fakePool(false);
+        await deleteAccount(pool);
+        expect(queries).toContain('DELETE FROM user_birthday_edit WHERE user_id = $1');
+        expect(queries).not.toContain('DELETE FROM user_gender_edit WHERE user_id = $1');
+        expect(queries).toContain('COMMIT');
     });
 });

@@ -34,7 +34,7 @@ describe('FeedJobsService.fetchAllMixpanelCohortUsers', () => {
       subscribe: jest.fn().mockResolvedValue(undefined),
     };
     const redis: any = { duplicate: () => subscriber };
-    service = new FeedJobsService(http as any, redis, {} as any);
+    service = new FeedJobsService(http as any, redis, {} as any, { query: jest.fn() } as any);
     jest.spyOn((service as any).logger, 'warn').mockImplementation(() => undefined);
   });
 

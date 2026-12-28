@@ -10,7 +10,7 @@ describe('FeedJobsService', () => {
       connect: jest.fn().mockResolvedValue(undefined),
       subscribe: jest.fn().mockResolvedValue(undefined),
     };
-    service = new FeedJobsService(null, { duplicate: () => subscriber } as any, null);
+    service = new FeedJobsService(null, { duplicate: () => subscriber } as any, null, { query: jest.fn() } as any);
   });
 
   describe('jaccard', () => {
