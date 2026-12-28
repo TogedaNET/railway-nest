@@ -2,6 +2,7 @@ import { randomUUID } from 'crypto';
 import { Pool, PoolClient } from 'pg';
 import { RedisClientType } from 'redis';
 import { BaseRedisEventHandler } from './base-event-handler';
+import { deleteMemoriesOfUser, deleteMemoryNotificationsOfPost } from './memories-cleanup';
 import { SesService } from '../../ses/ses.service';
 
 /** The email a cleaned-up user is anonymized to (step 5); also how a finished cleanup is recognized. */
@@ -293,6 +294,7 @@ export class UserDeleteEventHandler extends BaseRedisEventHandler {
             await client.query('DELETE FROM unique_device WHERE user_id = $1', [
                 userId,
             ]);
+            await deleteMemoriesOfUser(client, userId);
             await client.query('DELETE FROM report WHERE reported_user_id = $1', [
                 userId,
             ]);
@@ -396,6 +398,7 @@ export class UserDeleteEventHandler extends BaseRedisEventHandler {
                 this.logger.error(`Could not finalize analytics for post ${postId} before deleting it`);
             }
         }
+        await deleteMemoryNotificationsOfPost(client, postId);
 
         // Delete post participants
         await client.query('DELETE FROM post_participant WHERE post_id = $1', [postId]);
